@@ -43,7 +43,7 @@ data class PlatformRuleEntity(
             blockAds = true,
             blockSuggested = true,
             blockSecondary = platform == SocialPlatform.INSTAGRAM,
-            extraSettingEnabled = true
+            extraSettingEnabled = platform != SocialPlatform.INSTAGRAM
         )
     }
 }

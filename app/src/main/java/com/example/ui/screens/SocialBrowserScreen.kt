@@ -430,6 +430,15 @@ fun SocialBrowserScreen(
                                     view.evaluateJavascript(script, null)
                                 }
 
+                                override fun onPageCommitVisible(view: WebView, url: String?) {
+                                    super.onPageCommitVisible(view, url)
+                                    val script = PlatformFilterEngine.buildInjectionScript(
+                                        platform,
+                                        latestRule
+                                    )
+                                    view.evaluateJavascript(script, null)
+                                }
+
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     isLoading = false
                                     val script = PlatformFilterEngine.buildInjectionScript(
