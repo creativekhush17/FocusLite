@@ -26,8 +26,8 @@ enum class SocialPlatform(
         blockExploreHelp = "Hides the Explore grid so search stays intentional.",
         extraSettingLabel = "Favorites / Following Feed",
         extraSettingHelp = "Opens directly to accounts you follow instead of algorithmic discovery.",
-        secondaryBlockLabel = "Block Stories Bar",
-        secondaryBlockHelp = "Optional ultra-focus toggle to hide the top Stories tray."
+        secondaryBlockLabel = "Block Reels in DMs",
+        secondaryBlockHelp = "Hides and blocks friend-sent Reels inside Direct Messages so you never get pulled into scrolling."
     ),
     YOUTUBE(
         id = "youtube",

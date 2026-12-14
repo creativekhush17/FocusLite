@@ -439,6 +439,41 @@ fun SocialBrowserScreen(
                                     view.evaluateJavascript(script, null)
                                     CookieManager.getInstance().flush()
                                 }
+
+                                override fun doUpdateVisitedHistory(
+                                    view: WebView,
+                                    url: String?,
+                                    isReload: Boolean
+                                ) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    if (!url.isNullOrBlank()) {
+                                        when (
+                                            val decision = PlatformFilterEngine.evaluateUrl(
+                                                platform,
+                                                url,
+                                                latestRule
+                                            )
+                                        ) {
+                                            is UrlDecision.Allow -> {
+                                                val script = PlatformFilterEngine.buildInjectionScript(
+                                                    platform,
+                                                    latestRule
+                                                )
+                                                view.evaluateJavascript(script, null)
+                                            }
+                                            is UrlDecision.Redirect -> {
+                                                blockToastText = decision.toastMessage
+                                                latestOnRecordBlocked(decision.blockType)
+                                                view.loadUrl(decision.targetUrl)
+                                            }
+                                            is UrlDecision.BlockAndGoHome -> {
+                                                blockToastText = decision.toastMessage
+                                                latestOnRecordBlocked(decision.blockType)
+                                                view.loadUrl(decision.homeUrl)
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             webChromeClient = object : WebChromeClient() {

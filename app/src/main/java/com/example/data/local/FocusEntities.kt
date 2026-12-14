@@ -42,8 +42,8 @@ data class PlatformRuleEntity(
             blockExploreOrSearch = platform == SocialPlatform.SNAPCHAT,
             blockAds = true,
             blockSuggested = true,
-            blockSecondary = false,
-            extraSettingEnabled = platform != SocialPlatform.INSTAGRAM
+            blockSecondary = platform == SocialPlatform.INSTAGRAM,
+            extraSettingEnabled = true
         )
     }
 }

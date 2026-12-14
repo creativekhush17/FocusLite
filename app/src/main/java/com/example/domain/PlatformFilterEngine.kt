@@ -68,13 +68,19 @@ object PlatformFilterEngine {
         val url = rawUrl.lowercase()
         return when (platform) {
             SocialPlatform.INSTAGRAM -> {
-                if (rule.blockShortForm && (url.contains("/reels") || url.contains("/reel/"))) {
+                if (rule.blockShortForm && (
+                        url.contains("/reels") ||
+                            url.contains("/reel/") ||
+                            url.contains("/clips/") ||
+                            url.contains("/tv/")
+                        )
+                ) {
                     UrlDecision.BlockAndGoHome(
                         homeUrl = startUrlFor(platform, rule),
                         toastMessage = "Reels blocked by FocusLite",
                         blockType = "shortform"
                     )
-                } else if (rule.blockExploreOrSearch && url.contains("/explore")) {
+                } else if (rule.blockExploreOrSearch && url.contains("/explore/tags/")) {
                     UrlDecision.BlockAndGoHome(
                         homeUrl = startUrlFor(platform, rule),
                         toastMessage = "Explore blocked by FocusLite",
@@ -145,9 +151,9 @@ object PlatformFilterEngine {
     }
 
     /**
-     * Generates an idempotent CSS + MutationObserver JavaScript bundle.
-     * Re-running this script after toggling rules in the live Bottom Sheet updates
-     * both static CSS selectors and dynamic DOM filters immediately without reload.
+     * Generates an idempotent CSS + MutationObserver + capture-phase click & scroll blocker script.
+     * Re-running this script after toggling rules in the live Bottom Sheet updates both static CSS
+     * and dynamic DOM filtering immediately without reload.
      */
     fun buildInjectionScript(platform: SocialPlatform, rule: PlatformRuleEntity): String {
         val css = buildCss(platform, rule)
@@ -212,17 +218,86 @@ object PlatformFilterEngine {
                   });
                 }
 
+                function isInstagramReelElement(el) {
+                  if (!el) return false;
+                  var a = el.closest ? el.closest('a') : null;
+                  var href = (a && a.getAttribute('href')) || (el.getAttribute && el.getAttribute('href')) || '';
+                  if (/\/reels?(\/|$|\?)/i.test(href) || /\/clips\//i.test(href)) return true;
+                  var container = a || el;
+                  if (container.querySelector) {
+                    var reelSvg = container.querySelector('svg[aria-label="Clip"], svg[aria-label="Reel"], svg[aria-label="Reels"], svg[aria-label="Video"]');
+                    if (reelSvg) return true;
+                    if (container.querySelector('a[href*="/reel/"], a[href*="/reels"]')) return true;
+                  }
+                  return false;
+                }
+
+                function isInstagramFollowButtonPresent(article) {
+                  if (!article || !article.querySelectorAll) return false;
+                  var btns = article.querySelectorAll('header button, header [role="button"], button, [role="button"]');
+                  var maxCheck = Math.min(btns.length, 10);
+                  for (var i = 0; i < maxCheck; i++) {
+                    var txt = (btns[i].textContent || '').trim();
+                    if (txt === 'Follow') {
+                      return true;
+                    }
+                  }
+                  return false;
+                }
+
+                function isInstagramReelPostPage() {
+                  var path = (window.location.pathname || '').toLowerCase();
+                  if (path.startsWith('/reels') || path.startsWith('/reel/') || path.startsWith('/clips/')) {
+                    return true;
+                  }
+                  // Instagram often opens Reels clicked from Search/Explore/DM under /p/<id>/ or /explore/
+                  if (path.startsWith('/p/') || path.startsWith('/explore/')) {
+                    var hasVideo = !!document.querySelector('article video, main video');
+                    if (hasVideo) {
+                      var bodyText = (document.body && document.body.innerText || '').slice(0, 1500);
+                      if (/Original audio/i.test(bodyText) ||
+                          !!document.querySelector('a[href*="/reels/audio/"], a[href*="/audio/"], svg[aria-label="Clip"], svg[aria-label="Reels"]')) {
+                        return true;
+                      }
+                    }
+                  }
+                  return false;
+                }
+
                 function checkSpaRoute() {
                   var cfg = window.__flCfg;
                   if (!cfg) return;
                   var path = (window.location.pathname || '').toLowerCase();
                   if (cfg.platform === 'instagram') {
-                    if (cfg.blockShortForm && (path.startsWith('/reels') || path.startsWith('/reel/'))) {
+                    if (cfg.blockShortForm && (
+                      path.startsWith('/reels') ||
+                      path.startsWith('/reel/') ||
+                      path.startsWith('/clips/') ||
+                      path.startsWith('/tv/')
+                    )) {
                       notifyRouteBlock('Reels blocked by FocusLite');
-                      window.location.replace(cfg.extra ? '/?variant=following' : '/');
-                    } else if (cfg.blockExplore && path.startsWith('/explore')) {
-                      notifyRouteBlock('Explore blocked by FocusLite');
-                      window.location.replace('/');
+                      if (window.history.length > 1 && document.referrer && !/\/reels?\//i.test(document.referrer)) {
+                        window.history.back();
+                      } else {
+                        window.location.replace(cfg.extra ? '/?variant=following' : '/');
+                      }
+                      return;
+                    }
+                    // If a Reel opened masquerading as /p/<id>/ (from Search or DM), block it immediately
+                    if (cfg.blockShortForm && path.startsWith('/p/') && isInstagramReelPostPage()) {
+                      notifyRouteBlock('Reel post blocked by FocusLite');
+                      window.history.back();
+                      setTimeout(function() {
+                        if ((window.location.pathname || '').toLowerCase().startsWith('/p/')) {
+                          window.location.replace(cfg.extra ? '/?variant=following' : '/');
+                        }
+                      }, 220);
+                      return;
+                    }
+                    // Lock Home to Following feed if Favorites/Following is ON
+                    if (cfg.extra && (path === '/' || path === '') && !(window.location.search || '').includes('variant=')) {
+                      window.location.replace('/?variant=following');
+                      return;
                     }
                   } else if (cfg.platform === 'youtube') {
                     if (cfg.blockShortForm && path.startsWith('/shorts')) {
@@ -251,6 +326,180 @@ object PlatformFilterEngine {
                   }
                 }
 
+                function scanInstagram(cfg) {
+                  var path = (window.location.pathname || '').toLowerCase();
+                  var isDirect = path.startsWith('/direct');
+                  var isExplore = path.startsWith('/explore');
+                  var isPostPage = path.startsWith('/p/');
+
+                  // 1. Always remove Reels nav links & icons
+                  if (cfg.blockShortForm) {
+                    document.querySelectorAll('a[href*="/reels"], a[href*="/reel/"], svg[aria-label="Reels"], svg[aria-label="Clip"]').forEach(function(n) {
+                      if (isDirect) return; // Handled cleanly in DM section below
+                      var navLink = n.closest('a[href*="/reels"], a[href*="/reel/"]');
+                      if (navLink) {
+                        hideNode(navLink, 'shortform');
+                      } else if (isExplore) {
+                        var tile = n.closest('a, [role="link"], [role="button"]');
+                        if (tile) hideNode(tile, 'shortform');
+                      }
+                    });
+                  }
+
+                  // 2. Search / Explore tab hardening:
+                  // - If blockExplore is ON: hide the entire Explore grid while keeping Search input usable
+                  // - If blockShortForm is ON: hide EVERY Reel/Video/Clip tile in Search/Explore
+                  if (isExplore) {
+                    var exploreLinks = document.querySelectorAll('main a[href*="/p/"], main a[href*="/reel/"], main a[href*="/reels/"]');
+                    exploreLinks.forEach(function(link) {
+                      if (cfg.blockExplore) {
+                        hideNode(link.parentElement || link, 'shortform');
+                      } else if (cfg.blockShortForm && isInstagramReelElement(link)) {
+                        hideNode(link.parentElement || link, 'shortform');
+                      }
+                    });
+
+                    // Also catch Explore post-feed scroll ("Posts" view opened inside /explore/)
+                    var exploreArticles = document.querySelectorAll('article');
+                    exploreArticles.forEach(function(art, idx) {
+                      if (cfg.blockShortForm && (art.querySelector('video') || isInstagramReelElement(art))) {
+                        hideNode(art, 'shortform');
+                        return;
+                      }
+                      if (cfg.blockSuggested && idx > 0) {
+                        hideNode(art, 'suggested');
+                      }
+                    });
+                  }
+
+                  // 3. Single Post viewer (/p/<id>/): stop Instagram's "Posts" vertical infinite scroll!
+                  if (isPostPage) {
+                    var postArticles = document.querySelectorAll('article');
+                    postArticles.forEach(function(art, idx) {
+                      if (cfg.blockShortForm && (art.querySelector('video') && /Original audio|Audio|Reels/i.test(art.innerText || ''))) {
+                        hideNode(art, 'shortform');
+                        return;
+                      }
+                      // Hide all additional suggested posts stacked below the opened post
+                      if ((cfg.blockSuggested || cfg.blockShortForm) && idx > 0) {
+                        hideNode(art, 'suggested');
+                      }
+                    });
+                    // Hide "More posts from ..." or "Suggested posts" sections below the opened post
+                    if (cfg.blockSuggested) {
+                      document.querySelectorAll('main section, main > div > div').forEach(function(sec) {
+                        var txt = (sec.innerText || '').trim().slice(0, 120);
+                        if (/^More posts from/i.test(txt) || /^Suggested/i.test(txt)) {
+                          hideNode(sec, 'suggested');
+                        }
+                      });
+                    }
+                  }
+
+                  // 4. Direct Messages (/direct/t/...): block friend-sent Reels & DM Reel modal players!
+                  if (isDirect && (cfg.blockSecondary || cfg.blockShortForm)) {
+                    // Close/hide any full-screen Reel modal opened over DM
+                    document.querySelectorAll('div[role="dialog"]').forEach(function(dlg) {
+                      var hasVid = !!dlg.querySelector('video');
+                      var dlgText = (dlg.innerText || '').slice(0, 400);
+                      if (hasVid && (cfg.blockSecondary || /Reels|Original audio|Follow/i.test(dlgText))) {
+                        // Try clicking Close button first so Instagram state stays clean
+                        var closeBtn = dlg.querySelector('svg[aria-label="Close"], button[aria-label="Close"]');
+                        if (closeBtn) {
+                          (closeBtn.closest('button, [role="button"]') || closeBtn).click();
+                        }
+                        hideNode(dlg, 'shortform');
+                        notifyRouteBlock('DM Reel blocked by FocusLite');
+                      }
+                    });
+
+                    // Replace/cover shared Reel preview cards inside chat bubbles when Block Reels in DMs is ON
+                    if (cfg.blockSecondary) {
+                      var dmCandidates = document.querySelectorAll(
+                        'a[href*="/reel/"], a[href*="/reels/"], div[role="button"] svg[aria-label="Clip"], div[role="button"] svg[aria-label="Reels"], div[role="button"] video'
+                      );
+                      dmCandidates.forEach(function(node) {
+                        var card = node.closest('a[href*="/reel/"], a[href*="/reels/"], div[role="button"]') || node.parentElement;
+                        if (!card || card.getAttribute('data-fl-dm-masked') === '1') return;
+                        card.setAttribute('data-fl-dm-masked', '1');
+                        card.style.setProperty('position', 'relative', 'important');
+                        card.style.setProperty('pointer-events', 'none', 'important');
+                        card.style.setProperty('overflow', 'hidden', 'important');
+                        // Hide inner video/media cleanly and show FocusLite shield label
+                        card.innerHTML = '<div style="padding:14px 16px;border-radius:16px;background:#F3F4F6;color:#111113;font-family:sans-serif;font-size:13px;font-weight:600;border:1px solid #E5E7EB;text-align:center;">Reel hidden by FocusLite</div>';
+                        report('shortform');
+                      });
+                    }
+                  }
+
+                  // 5. Home Feed: Aggressive Suggested Posts, "You're all caught up" cutoff & Sponsored Ads
+                  if (!isDirect && !isExplore && !isPostPage) {
+                    var reachedSuggestedCutoff = false;
+
+                    // Detect "Suggested Posts" / "You're all caught up" divider and hide everything after it
+                    if (cfg.blockSuggested) {
+                      var headings = document.querySelectorAll('main span, main div, main h2, main h3');
+                      for (var h = 0; h < headings.length; h++) {
+                        var el = headings[h];
+                        if (el.children && el.children.length > 2) continue;
+                        var label = (el.textContent || '').trim();
+                        if (label === 'Suggested Posts' || label === 'Suggested posts' || label === 'Suggested for you' || label === "You're all caught up") {
+                          var block = el.closest('article') || el.parentElement;
+                          if (label !== "You're all caught up" && block) {
+                            hideNode(block, 'suggested');
+                          }
+                          // Hide every subsequent sibling in the feed container
+                          var feedRow = block;
+                          while (feedRow && feedRow.parentElement && feedRow.parentElement.tagName !== 'MAIN' && feedRow.parentElement.children.length < 4) {
+                            feedRow = feedRow.parentElement;
+                          }
+                          if (feedRow && feedRow.nextElementSibling) {
+                            var sib = feedRow.nextElementSibling;
+                            while (sib) {
+                              hideNode(sib, 'suggested');
+                              sib = sib.nextElementSibling;
+                            }
+                            reachedSuggestedCutoff = true;
+                          }
+                        }
+                      }
+                    }
+
+                    // Scan every <article> for Ads, Suggested labels, Follow button, and embedded Reels
+                    document.querySelectorAll('article').forEach(function(art) {
+                      if (art.getAttribute('data-fl-hidden')) return;
+                      var txt = (art.innerText || '').slice(0, 800);
+
+                      if (cfg.blockAds && (/\bSponsored\b/i.test(txt) || /\bPaid partnership\b/i.test(txt))) {
+                        hideNode(art, 'ad');
+                        return;
+                      }
+
+                      if (cfg.blockSuggested && (
+                        reachedSuggestedCutoff ||
+                        /Suggested for you/i.test(txt) ||
+                        /Suggested posts?/i.test(txt) ||
+                        /Suggested Reels/i.test(txt) ||
+                        /Because you watched/i.test(txt) ||
+                        /Because you liked/i.test(txt) ||
+                        /Recommended for you/i.test(txt) ||
+                        /Suggested account/i.test(txt) ||
+                        isInstagramFollowButtonPresent(art)
+                      )) {
+                        hideNode(art, 'suggested');
+                        return;
+                      }
+
+                      if (cfg.blockShortForm && (
+                        art.querySelector('a[href*="/reel/"], a[href*="/reels/"], svg[aria-label="Clip"], svg[aria-label="Reels"]') ||
+                        (/Original audio/i.test(txt) && !!art.querySelector('video') && isInstagramFollowButtonPresent(art))
+                      )) {
+                        hideNode(art, 'shortform');
+                      }
+                    });
+                  }
+                }
+
                 function scanDom() {
                   var cfg = window.__flCfg;
                   if (!cfg) return;
@@ -259,39 +508,15 @@ object PlatformFilterEngine {
                   if (!cfg.blockShortForm) restoreHidden('shortform');
 
                   if (cfg.platform === 'instagram') {
-                    // Hide Reels nav button containers even if nested
-                    if (cfg.blockShortForm) {
-                      document.querySelectorAll('a[href*="/reels"], svg[aria-label="Reels"]').forEach(function(n) {
-                        var target = n.closest('a') || n.parentElement;
-                        if (target) hideNode(target, 'shortform');
-                      });
-                    }
-                    // Scan feed articles for Sponsored Ads and Suggested posts
-                    document.querySelectorAll('article').forEach(function(art) {
-                      if (art.getAttribute('data-fl-hidden')) return;
-                      var txt = (art.innerText || '').slice(0, 600);
-                      if (cfg.blockAds && (/\bSponsored\b/i.test(txt) || /\bPaid partnership\b/i.test(txt))) {
-                        hideNode(art, 'ad');
-                        return;
-                      }
-                      if (cfg.blockSuggested && (/Suggested for you/i.test(txt) || /Suggested posts/i.test(txt) || /Suggested Reels/i.test(txt) || /Because you watched/i.test(txt))) {
-                        hideNode(art, 'suggested');
-                        return;
-                      }
-                      if (cfg.blockShortForm && art.querySelector('a[href*="/reel/"]') && /Suggested|Reels/i.test(txt)) {
-                        hideNode(art, 'shortform');
-                      }
-                    });
+                    scanInstagram(cfg);
                   } else if (cfg.platform === 'youtube') {
                     if (cfg.blockShortForm) {
-                      // Remove Shorts pivot tab cleanly
                       document.querySelectorAll('ytm-pivot-bar-item-renderer').forEach(function(tab) {
                         var label = (tab.innerText || '').trim().toLowerCase();
                         if (label === 'shorts' || tab.querySelector('.pivot-shorts')) {
                           hideNode(tab, 'shortform');
                         }
                       });
-                      // Remove Shorts shelves & cards
                       document.querySelectorAll('ytm-reel-shelf-renderer, ytm-shorts-lockup-view-model, grid-shelf-view-model').forEach(function(shelf) {
                         var t = (shelf.innerText || '').toLowerCase();
                         if (shelf.tagName.toLowerCase().includes('reel') || shelf.tagName.toLowerCase().includes('shorts') || t.includes('shorts')) {
@@ -308,15 +533,12 @@ object PlatformFilterEngine {
                         hideNode(ad, 'ad');
                       });
                     }
-                    // Optional Home feed hide banner on root path
                     var homeBannerId = 'focuslite-yt-home-banner';
                     var existingBanner = document.getElementById(homeBannerId);
                     var onYtHome = (window.location.pathname === '/' || window.location.pathname === '');
                     if (cfg.blockExplore && onYtHome) {
-                      document.querySelectorAll('ytm-rich-grid-renderer, ytm-browse').forEach(function(g) {
-                        if (g.tagName.toLowerCase() === 'ytm-rich-grid-renderer') {
-                          g.style.setProperty('display', 'none', 'important');
-                        }
+                      document.querySelectorAll('ytm-rich-grid-renderer').forEach(function(g) {
+                        g.style.setProperty('display', 'none', 'important');
                       });
                       if (!existingBanner && document.body) {
                         var b = document.createElement('div');
@@ -381,18 +603,69 @@ object PlatformFilterEngine {
                   }
                 }
 
-                // Hook SPA navigation once
+                // Capture-phase click interceptor: catches Reel taps in Explore, Feed & DMs BEFORE React handles them!
+                if (!window.__flClickHooked) {
+                  window.__flClickHooked = true;
+                  document.addEventListener('click', function(e) {
+                    var cfg = window.__flCfg;
+                    if (!cfg || cfg.platform !== 'instagram') return;
+                    var target = e.target;
+                    var path = (window.location.pathname || '').toLowerCase();
+
+                    // Block tapping any Reel link or Reel/Clip icon tile anywhere
+                    if (cfg.blockShortForm && isInstagramReelElement(target)) {
+                      if (path.startsWith('/direct') && !cfg.blockSecondary) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.stopImmediatePropagation();
+                      notifyRouteBlock('Reels blocked by FocusLite');
+                      return false;
+                    }
+
+                    // In Explore/Search, block tapping any Explore post tile if blockExplore is ON
+                    if (cfg.blockExplore && path.startsWith('/explore')) {
+                      var postLink = target && target.closest ? target.closest('a[href*="/p/"], a[href*="/reel/"]') : null;
+                      if (postLink) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.stopImmediatePropagation();
+                        notifyRouteBlock('Explore posts blocked by FocusLite');
+                        return false;
+                      }
+                    }
+                  }, true);
+                }
+
+                // Hook SPA navigation (pushState + replaceState + popstate) once
                 if (!window.__flHistoryHooked) {
                   window.__flHistoryHooked = true;
                   var origPush = history.pushState;
+                  var origReplace = history.replaceState;
                   history.pushState = function() {
                     var res = origPush.apply(this, arguments);
-                    setTimeout(function() { checkSpaRoute(); scanDom(); }, 60);
+                    setTimeout(function() { checkSpaRoute(); scanDom(); }, 50);
+                    return res;
+                  };
+                  history.replaceState = function() {
+                    var res = origReplace.apply(this, arguments);
+                    setTimeout(function() { checkSpaRoute(); scanDom(); }, 50);
                     return res;
                   };
                   window.addEventListener('popstate', function() {
-                    setTimeout(function() { checkSpaRoute(); scanDom(); }, 60);
+                    setTimeout(function() { checkSpaRoute(); scanDom(); }, 50);
                   });
+                }
+
+                // Lightweight 400ms watchdog catches React cached pushState transitions & infinite scroll
+                if (!window.__flWatchdog) {
+                  window.__flLastHref = window.location.href;
+                  window.__flWatchdog = setInterval(function() {
+                    if (window.location.href !== window.__flLastHref) {
+                      window.__flLastHref = window.location.href;
+                      checkSpaRoute();
+                    }
+                    scanDom();
+                  }, 400);
                 }
 
                 // Install single throttled MutationObserver
@@ -405,7 +678,7 @@ object PlatformFilterEngine {
                       pending = false;
                       checkSpaRoute();
                       scanDom();
-                    }, 180);
+                    }, 150);
                   });
                   if (document.documentElement) {
                     window.__flObserver.observe(document.documentElement, { childList: true, subtree: true });
@@ -428,23 +701,17 @@ object PlatformFilterEngine {
                         a[href="/reels/"],
                         a[href^="/reels"],
                         a[href*="/reels/"],
-                        div:has(> a[href="/reels/"]) {
+                        div:has(> a[href="/reels/"]),
+                        a:has(svg[aria-label="Clip"]),
+                        a:has(svg[aria-label="Reels"]) {
                             display: none !important;
                         }
                     """.trimIndent()
                 }
                 if (rule.blockExploreOrSearch) {
                     rules += """
-                        a[href="/explore/"],
-                        a[href^="/explore"] {
-                            display: none !important;
-                        }
-                    """.trimIndent()
-                }
-                if (rule.blockSecondary) {
-                    rules += """
-                        div[role="menu"],
-                        div[aria-label="Stories"] {
+                        main a[href*="/p/"]:has(img),
+                        main a[href*="/reel/"] {
                             display: none !important;
                         }
                     """.trimIndent()
