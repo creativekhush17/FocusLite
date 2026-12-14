@@ -1,0 +1,6 @@
+{
+  "name": "FocusLite",
+  "description": "Distraction-free social media hub that removes Reels, Shorts, Spotlight, algorithmic feeds, and ads across Instagram, YouTube, Snapchat, and X with local screen-time analytics and Sleep Mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
